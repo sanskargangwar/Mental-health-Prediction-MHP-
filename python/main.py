@@ -1,3 +1,4 @@
+import os
 import joblib
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
@@ -12,11 +13,13 @@ model = joblib.load(BASE_DIR / 'Mental_health_Model.pkl')
 top_countries = ['Other','India','USA','Canada', 'Australia', 'UK', 'Germany', 'Mexico', 'Turkey', 'France']
 app = FastAPI()
 
+# The UI is served from the same origin, so CORS only matters for other front-ends.
+# In production set ALLOWED_ORIGINS="https://your-domain.com" (comma separated).
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=os.getenv("ALLOWED_ORIGINS", "*").split(","),
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
     allow_headers=["*"]
 )
 
@@ -39,7 +42,11 @@ class InputData(BaseModel):
 def home():
     return FileResponse(BASE_DIR / "index.html")
 
-# Describe what we send back 
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+# Describe what we send back
 class PredictionResponse(BaseModel):
     predicted_mental_health_score: float
 

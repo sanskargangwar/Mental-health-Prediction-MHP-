@@ -4,28 +4,33 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-A small scikit-learn regression project that predicts `Mental_Health_Score` from student social-media usage and lifestyle features. There is no package, build system, test suite, linter or git history. The whole project is three files:
+A scikit-learn regression model that predicts `Mental_Health_Score` from student social-media usage and lifestyle features, plus a small FastAPI service and a single-page UI that serve it. There is no package, build system, test suite or linter. Dependencies are not pinned. The code imports numpy, pandas, matplotlib, seaborn, scikit-learn, joblib, fastapi, pydantic and uvicorn.
 
-- `ML_project.ipynb`: all the real work. It has 7 cells, and cell 0 holds essentially everything.
-- `Student Social Media And Mental Health Impact.csv`: the dataset, 5000 rows. It has no nulls and is read with a relative path.
-- `main.py`: empty. Don't assume it is an entry point.
+The git repo root is the parent directory, and all the project code lives in this `python/` folder. Run everything from here, because the CSV, the model pickle and `index.html` are all loaded by relative path or from the file's own directory.
 
-## Running
+| File | Role |
+|---|---|
+| `ML_project.ipynb` | Training. Cell 0 holds essentially everything. Cells 2–4 are commented-out scatterplots, and cell 6 is empty. |
+| `Student Social Media And Mental Health Impact.csv` | The dataset. 5000 rows, no nulls. |
+| `Mental_health_Model.pkl` | The pickled sklearn `Pipeline`, written by the notebook. It is committed, and `main.py` loads it at import time. |
+| `main.py` | FastAPI app. `GET /` serves `index.html`. `POST /predict` returns `{"predicted_mental_health_score": float}`. |
+| `index.html` | Self-contained UI ("Student Wellbeing Lab"). It posts to `/predict` on the same origin, and falls back to `http://127.0.0.1:8000`. |
 
-Run the notebook from this directory, because the CSV is read with a relative path (`pd.read_csv('Student Social Media And Mental Health Impact.csv')`) and the model is written to the current directory. Dependencies are not pinned. The notebook imports numpy, pandas, matplotlib, seaborn, scikit-learn and joblib.
+## Commands
 
 ```
-jupyter nbconvert --to notebook --execute --inplace ML_project.ipynb   # run all cells
+jupyter nbconvert --to notebook --execute --inplace ML_project.ipynb   # retrain, rewrites Mental_health_Model.pkl
+python -m uvicorn main:app --reload                                     # serve API + UI at http://127.0.0.1:8000
 ```
 
-The cells are not independent. The later cells rely on state from cell 0, so run the notebook top to bottom.
+The notebook cells are not independent, so run it top to bottom. FastAPI also serves interactive docs at `/docs`.
 
-## Pipeline architecture (cell 0)
+## Training pipeline (notebook cell 0)
 
 The flow is EDA, then feature grouping, then a `ColumnTransformer`, then three models compared on one held-out split.
 
-1. **EDA**: describe, null and duplicate checks, a target histogram, a correlation heatmap, IQR outlier counts and skew. These calls are informational only. Nothing is dropped or clipped.
-2. **Country grouping**: `Grouped_country` keeps the 10 most frequent countries and maps all others to `'Other'`. It is added to `df` as a new column. The raw `Country` column is not a feature.
+1. **EDA**: describe, null and duplicate checks, a target histogram, a correlation heatmap, IQR outlier counts and skew. These are informational only. Nothing is dropped or clipped.
+2. **Country grouping**: `Grouped_country` is built from the 10 most frequent values of `Country`, and everything else becomes `'Other'`. The raw `Country` column is not a feature.
 3. **Feature groups**: each group gets its own sub-pipeline in a single `preprocessor`.
 
    | Group | Columns | Treatment |
@@ -36,18 +41,26 @@ The flow is EDA, then feature grouping, then a `ColumnTransformer`, then three m
    | `normal_col` | Gender, Academic_Level, Most_Used_Platform, Purpose_Of_Use, Grouped_country | `OneHotEncoder(handle_unknown='ignore')` |
 
    To add a feature, put it in the right group list. `feature_col` is built from those lists, so it picks the new column up automatically.
-4. **Split and models**: `train_test_split(test_size=0.30, random_state=42)`. Three models are compared:
-   - `LinearRegression`.
-   - `RandomForestRegressor`, defaults, `random_state=42`.
-   - The same forest tuned with `RandomizedSearchCV` (`n_iter=15`, `cv=5`, `scoring='r2'`, `n_jobs=-1`).
+4. **Split and models**: `train_test_split(test_size=0.30, random_state=42)`. Three models are compared: `LinearRegression`, a default `RandomForestRegressor`, and the same forest tuned with `RandomizedSearchCV` (`n_iter=15`, `cv=5`, `scoring='r2'`). Each is a `Pipeline([('preprocessor', ...), (<regressor>)])`. The forest's step name is `'random forest'`, with a space, so tuning parameters use the form `random forest__max_depth`.
+5. **Persistence**: `joblib.dump(rf_pipeline, 'Mental_health_Model.pkl')` saves the **default** forest pipeline, not the tuned `random_search.best_estimator_`. To ship the tuned model, change the dumped object.
 
-   Each model is a `Pipeline([('preprocessor', ...), (<regressor>)])`. The step name of the forest is `'random forest'`, with a space, so tuning parameters use the form `random forest__max_depth`.
-5. **Results**: R², training R², MAE and RMSE are collected in a `results` DataFrame.
-6. **Persistence**: `joblib.dump(rf_pipeline, 'Mental_health_Model.pkl')` saves the **default** forest pipeline, not `rf_best_pipeline` / `random_search.best_estimator_`. The pickle is not committed, and its pipeline includes the preprocessor. To ship the tuned model, change the dumped object.
+## Training/serving contract
+
+The API feeds the pickled pipeline a one-row DataFrame, so its columns have to match the training columns exactly. Changes to the model and to `main.py` have to move together.
+
+- `main.py` rebuilds `Grouped_country` itself, from a **hardcoded** `top_countries` list. The notebook computes that list from the data (`value_counts().index[:10]`). If you retrain with different data or logic, update the list in `main.py`. In this dataset the raw value `'Other'` is itself the most common country, so the "top 10" is `'Other'` plus 9 real countries. This is why `'Other'` is in the hardcoded list.
+- `InputData` in `main.py` restricts categorical fields with `Literal[...]` types (gender, academic level, platform, purpose, stress level). A new category value in the data has to be added there, and in the `<select>` options in `index.html`.
+- `index.html` and `InputData` both define the field names and the valid ranges. Keep the field names identical to the CSV columns.
+- `Country` is a free string in the API. It is only used to derive `Grouped_country`, and the raw column is also passed to the pipeline, which ignores it.
 
 ## Gotchas
 
-- The `ColumnTransformer` is shared by reference across the pipelines. It is refit when each pipeline is fitted, so this is harmless in practice, but don't mutate it between fits.
-- In cell 5 the variable is spelled `top_countires` (typo). The `group_countries` function there reads the correctly spelled `top_countries` from cell 0, so the cell only works after cell 0 has run. It duplicates logic that already exists in cell 0.
-- Cells 2–4 are commented-out scatterplots, and cells 1 and 6 are empty.
-- Comments in the notebook are in Hinglish (Hindi written in the Latin alphabet), for example "log transformation lagana hai". They are notes on intent and do not describe behavior that differs from the code.
+- The `ColumnTransformer` is shared by reference across the three pipelines. Each pipeline refits it, so this is harmless, but don't mutate it between fits.
+- In cell 5 the variable is spelled `top_countires` (typo). The `group_countries` function there reads the correctly spelled `top_countries` from cell 0, so that cell only works after cell 0 has run. It duplicates logic from cell 0.
+- The pickle is tied to the scikit-learn version that produced it, so unpickling in `main.py` can fail or warn if the installed version differs. Retrain in the same environment that serves the API.
+- `main.py` sets CORS to `allow_origins=["*"]` with credentials on. That is fine for local use only.
+- Comments in the notebook are in Hinglish (Hindi written in the Latin alphabet), for example "log transformation lagana hai". They describe intent and do not contradict the code.
+
+## Repository root (one level up)
+
+The root also contains files unrelated to this project: `Maths.csv` and `Portuguese.csv` (they are really xlsx files with a `.csv` extension), a `Mental-health-Prediction-MHP-/` directory that is recorded in git as an embedded repo (a gitlink, with no `.gitmodules`), and SSH key files (`privatessh`, `privatessh.pub`, `publicgit`, `publicgit.pub`). The private keys are **tracked in git**, so treat them as exposed and do not read, copy or print them. The repo has no `.gitignore`, which is how `__pycache__/` ended up committed.

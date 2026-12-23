@@ -2,9 +2,4 @@ __pycache__/
 *.pyc
 .env
 .venv/
-.ipynb_checkpoints/
-privatessh
-publicgit
-*.pem
-id_rsa*
-id_ed25519*
+
